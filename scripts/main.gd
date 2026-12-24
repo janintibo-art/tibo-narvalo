@@ -35,8 +35,33 @@ const GUARD_HOLD := 0.12
 const GUARD_REDUCTION := 0.65
 const DUCK_DROP := 0.25
 
+const PUNCH_MIN_SPEED := 1.0
+const WHOOSH_SPEED := 2.6
+const COMBO_WINDOW := 1.6
+const HOME_HOLD := 1.0
+const GRAB_RADIUS := 0.25
+const DRINK_RADIUS := 0.22
+const DRINK_TIME := 0.35
+
 var guard_hold := 0.0
 var standing_y := 0.0
+
+var hand_prev := {"left": Vector3.ZERO, "right": Vector3.ZERO}
+var hand_speed := {"left": 0.0, "right": 0.0}
+var hand_velocity := {"left": Vector3.ZERO, "right": Vector3.ZERO}
+var whoosh_cooldown := {"left": 0.0, "right": 0.0}
+var combo_count := 0
+var combo_time := 0.0
+var best_combo := 0
+var run_time := 0.0
+var damage_this_wave := false
+var held_beer: BeerPickup
+var held_hand := ""
+var drink_timer := 0.0
+var grip_was := {"left": false, "right": false}
+var home_hold := 0.0
+var menu_button_was := false
+var end_stats := {}
 
 var menu_root: Node3D
 var menu_status: Label3D
@@ -92,10 +117,22 @@ func _ready() -> void:
 
 
 func _physics_process(delta: float) -> void:
-	if game_state != "playing" or xr_camera == null:
-		guard_hold = 0.0
-		standing_y = xr_camera.global_position.y if xr_camera else 0.0
+	if xr_camera == null:
 		return
+
+	_update_hand_speeds(delta)
+
+	if game_state != "playing":
+		guard_hold = 0.0
+		standing_y = xr_camera.global_position.y
+		home_hold = 0.0
+		return
+
+	run_time += delta
+	combo_time = maxf(0.0, combo_time - delta)
+
+	if combo_time <= 0.0:
+		combo_count = 0
 
 	var head_y := xr_camera.global_position.y
 	standing_y = maxf(head_y, standing_y - delta * 0.02)
@@ -104,6 +141,223 @@ func _physics_process(delta: float) -> void:
 		guard_hold += delta
 	else:
 		guard_hold = 0.0
+
+	_process_pickups(delta)
+	_check_home_gesture(delta)
+
+
+func _update_hand_speeds(delta: float) -> void:
+	for hand_name in ["left", "right"]:
+		var hand := left_hand if hand_name == "left" else right_hand
+
+		if hand == null or not hand.get_is_active() or delta <= 0.0:
+			hand_speed[hand_name] = 0.0
+			hand_velocity[hand_name] = Vector3.ZERO
+			continue
+
+		var pos := hand.global_position
+		var velocity_now := (pos - Vector3(hand_prev[hand_name])) / delta
+		hand_prev[hand_name] = pos
+
+		if velocity_now.length() > 12.0:
+			velocity_now = Vector3.ZERO
+
+		hand_velocity[hand_name] = Vector3(hand_velocity[hand_name]).lerp(velocity_now, 0.5)
+		hand_speed[hand_name] = Vector3(hand_velocity[hand_name]).length()
+		whoosh_cooldown[hand_name] = maxf(0.0, float(whoosh_cooldown[hand_name]) - delta)
+
+		if game_state == "playing" and float(hand_speed[hand_name]) > WHOOSH_SPEED and float(whoosh_cooldown[hand_name]) <= 0.0:
+			whoosh_cooldown[hand_name] = 0.28
+			GameAudio.play_sfx("whoosh", pos, -6.0, randf_range(0.9, 1.2))
+
+
+# Un Tibo peut-il voir un coup arriver sur lui ? (pour l'esquive)
+func swing_threat(pos: Vector3) -> bool:
+	for hand_name in ["left", "right"]:
+		if selected_mode == MODE_BERNI and hand_name == "right":
+			continue
+
+		var hand := left_hand if hand_name == "left" else right_hand
+
+		if hand == null or float(hand_speed[hand_name]) < 2.0:
+			continue
+
+		var to_target := pos - hand.global_position
+
+		if to_target.length() > 1.3 or to_target.length() < 0.01:
+			continue
+
+		if Vector3(hand_velocity[hand_name]).normalized().dot(to_target.normalized()) > 0.5:
+			return true
+
+	return false
+
+
+func reduced_damage(damage: int) -> int:
+	return int(damage * (1.0 - GUARD_REDUCTION))
+
+
+func _check_home_gesture(delta: float) -> void:
+	var pressed := false
+
+	for hand in [left_hand, right_hand]:
+		if hand != null and (hand as XRController3D).get_is_active() and (hand as XRController3D).is_button_pressed("menu_button"):
+			pressed = true
+
+	if pressed and not menu_button_was:
+		menu_button_was = true
+		_go_home()
+		return
+
+	menu_button_was = pressed
+
+	var both := true
+
+	for hand in [left_hand, right_hand]:
+		if hand == null or not (hand as XRController3D).get_is_active() or not (hand as XRController3D).is_button_pressed("ax_button"):
+			both = false
+
+	if both:
+		home_hold += delta
+
+		if home_hold >= HOME_HOLD:
+			home_hold = 0.0
+			_go_home()
+	else:
+		home_hold = 0.0
+
+
+func _go_home() -> void:
+	if game_state != "playing" and game_state != "game_over":
+		return
+
+	GameAudio.play_sfx("back")
+	_clear_pickups()
+	_show_menu()
+
+
+func _replay() -> void:
+	if game_state != "game_over":
+		return
+
+	_show_menu()
+	_start_game()
+
+
+# --- bieres de soin ---
+
+func _maybe_drop_beer(enemy: Node) -> void:
+	if not enemy is Node3D or prop_root == null:
+		return
+
+	var chance := 0.30
+
+	if player_health < 50:
+		chance = 0.55
+
+	if randf() > chance or get_tree().get_nodes_in_group("beer_pickup").size() >= 2:
+		return
+
+	var pickup := BeerPickup.new()
+	prop_root.add_child(pickup)
+	var pos := (enemy as Node3D).global_position
+	pos.y = xr_camera.global_position.y - 0.65
+	pickup.global_position = pos
+	pickup.base_y = pos.y
+	GameAudio.play_sfx("spawn", pos, -6.0, 1.5)
+
+
+func _clear_pickups() -> void:
+	if is_instance_valid(held_beer):
+		held_beer.queue_free()
+
+	held_beer = null
+	held_hand = ""
+	drink_timer = 0.0
+
+	for node in get_tree().get_nodes_in_group("beer_pickup"):
+		node.queue_free()
+
+
+func _process_pickups(delta: float) -> void:
+	var grips := {}
+
+	for hand_name in ["left", "right"]:
+		var hand := left_hand if hand_name == "left" else right_hand
+		grips[hand_name] = hand != null and hand.get_is_active() and (hand.is_button_pressed("grip_click") or hand.get_float("grip") > 0.7)
+
+	if is_instance_valid(held_beer):
+		var hand := left_hand if held_hand == "left" else right_hand
+
+		if not bool(grips[held_hand]):
+			var drop_pos := held_beer.global_position
+			drop_pos.y = xr_camera.global_position.y - 1.55
+			held_beer.global_position = drop_pos
+			held_beer.base_y = drop_pos.y
+			held_beer.set_held(false)
+			held_beer.add_to_group("beer_pickup")
+			held_beer = null
+			drink_timer = 0.0
+		else:
+			held_beer.global_position = hand.global_position + Vector3(0, 0.03, 0)
+			var mouth := xr_camera.global_position + Vector3(0, -0.12, 0)
+
+			if held_beer.global_position.distance_to(mouth) < DRINK_RADIUS:
+				drink_timer += delta
+
+				if drink_timer >= DRINK_TIME:
+					_drink_beer()
+			else:
+				drink_timer = 0.0
+	else:
+		for hand_name in ["left", "right"]:
+			if bool(grips[hand_name]) and not bool(grip_was[hand_name]):
+				_try_grab(hand_name)
+
+	grip_was["left"] = grips["left"]
+	grip_was["right"] = grips["right"]
+
+
+func _try_grab(hand_name: String) -> void:
+	var hand := left_hand if hand_name == "left" else right_hand
+	var best: BeerPickup
+	var best_distance := GRAB_RADIUS
+
+	for node in get_tree().get_nodes_in_group("beer_pickup"):
+		var pickup := node as BeerPickup
+
+		if pickup == null:
+			continue
+
+		var distance := pickup.global_position.distance_to(hand.global_position)
+
+		if distance < best_distance:
+			best_distance = distance
+			best = pickup
+
+	if best == null:
+		return
+
+	held_beer = best
+	held_hand = hand_name
+	held_beer.set_held(true)
+	GameAudio.play_sfx("grab", hand.global_position)
+	hand.trigger_haptic_pulse("haptic", 0.0, 0.5, 0.08, 0.0)
+
+
+func _drink_beer() -> void:
+	var amount := held_beer.heal_amount
+	player_health = mini(player_max_health, player_health + amount)
+	CombatFX.heal_effect(xr_camera.global_position + Vector3(0, -0.1, -0.4), amount)
+	GameAudio.play_sfx("drink")
+	GameAudio.play_sfx("heal")
+	haptic_both(0.4, 0.12)
+	Progress.event("drink")
+	held_beer.queue_free()
+	held_beer = null
+	held_hand = ""
+	drink_timer = 0.0
+	_update_hud()
 
 
 # Garde : les deux poings devant le visage.
@@ -458,6 +712,8 @@ func _show_menu() -> void:
 	menu_input_locked = false
 
 	_clear_tibos()
+	_clear_pickups()
+	_tint_environment(1)
 
 	shovel_root.visible = false
 	shovel_hit_area.set_deferred("monitoring", false)
@@ -552,6 +808,14 @@ func _start_game() -> void:
 		max_active_tibos = 3
 
 	TiboEnemy.max_attackers = 2 if selected_difficulty == DIFF_HARD else 1
+	combo_count = 0
+	combo_time = 0.0
+	best_combo = 0
+	run_time = 0.0
+	damage_this_wave = false
+	end_stats = {}
+	_clear_pickups()
+	Progress.start_run()
 	standing_y = xr_camera.global_position.y
 	guard_hold = 0.0
 
@@ -570,7 +834,14 @@ func _start_wave() -> void:
 		return
 
 	wave_transition_pending = false
+
+	if wave > 0 and not damage_this_wave:
+		Progress.event("flawless")
+
+	damage_this_wave = false
 	wave += 1
+	Progress.event("wave", wave)
+	_tint_environment(wave)
 
 	if selected_difficulty == DIFF_EASY:
 		wave_total = mini(2 + wave, 5)
@@ -609,6 +880,7 @@ func _spawn_one_tibo() -> void:
 	)
 
 	var tibo := TIBO_SCENE.instantiate() as TiboEnemy
+	tibo.kind = _pick_kind()
 
 	if selected_difficulty == DIFF_EASY:
 		tibo.move_speed *= 0.80
@@ -633,6 +905,56 @@ func _spawn_one_tibo() -> void:
 	_update_hud()
 
 
+const WAVE_COLORS := [
+	Color(0.78, 0.80, 0.95),
+	Color(0.60, 0.90, 1.00),
+	Color(0.72, 1.00, 0.82),
+	Color(1.00, 0.86, 0.66),
+	Color(1.00, 0.72, 0.95),
+]
+const BOSS_COLOR := Color(1.0, 0.52, 0.48)
+
+
+func _tint_environment(wave_number: int) -> void:
+	var world := get_node_or_null("WorldEnvironment") as WorldEnvironment
+	var sun := get_node_or_null("Sun") as DirectionalLight3D
+
+	if world == null or world.environment == null:
+		return
+
+	var color: Color = BOSS_COLOR if wave_number > 0 and wave_number % 5 == 0 else WAVE_COLORS[maxi(wave_number - 1, 0) % WAVE_COLORS.size()]
+	var tween := create_tween()
+	tween.tween_property(world.environment, "ambient_light_color", color, 1.2)
+
+	if sun != null:
+		tween.parallel().tween_property(sun, "light_color", color.lerp(Color.WHITE, 0.5), 1.2)
+
+
+func _pick_kind() -> String:
+	if wave % 5 == 0:
+		return "normal"
+
+	var roll := randf()
+	var throwers := 0
+
+	for node in get_tree().get_nodes_in_group("tibo"):
+		var other := node as TiboEnemy
+
+		if other != null and not other.is_dead and other.kind == "lanceur":
+			throwers += 1
+
+	if wave >= 4 and roll < 0.14 and throwers == 0:
+		return "lanceur"
+
+	if wave >= 3 and roll < 0.30:
+		return "costaud"
+
+	if wave >= 2 and roll < 0.52:
+		return "rapide"
+
+	return "normal"
+
+
 func _on_hand_body_entered(body: Node3D, hand_name: String) -> void:
 	if game_state != "playing" or game_over:
 		return
@@ -640,16 +962,41 @@ func _on_hand_body_entered(body: Node3D, hand_name: String) -> void:
 	if not body is TiboEnemy:
 		return
 
-	var damage := hand_damage
-
 	if selected_mode == MODE_BERNI and hand_name == "right":
 		return
 
-	(body as TiboEnemy).take_hit(damage)
+	var enemy := body as TiboEnemy
+
+	if enemy.is_dead or enemy.is_dodging():
+		return
+
+	var speed := float(hand_speed[hand_name])
+	var power := 0.35
+
+	if speed >= PUNCH_MIN_SPEED:
+		power = clampf(speed / 3.0, 0.6, 1.6)
+
+	combo_count += 1
+	combo_time = COMBO_WINDOW
+	best_combo = maxi(best_combo, combo_count)
+	var combo_bonus := minf(1.35, 1.0 + 0.07 * float(combo_count - 1))
+	var damage := maxi(1, int(hand_damage * power * combo_bonus))
+	var strong := power >= 1.15
+
+	enemy.take_hit(damage, power)
+
+	var impact_pos := enemy.global_position + Vector3(0, 1.3, 0)
+	GameAudio.play_sfx("punch_strong" if strong else "punch", impact_pos, 0.0, randf_range(0.92, 1.08))
 
 	var hand := left_hand if hand_name == "left" else right_hand
+
 	if hand != null and hand.get_is_active():
-		hand.trigger_haptic_pulse("haptic", 0.0, 0.7, 0.08, 0.0)
+		hand.trigger_haptic_pulse("haptic", 0.0, clampf(0.4 + power * 0.4, 0.4, 1.0), 0.09, 0.0)
+
+	if combo_count >= 2:
+		GameFeedback.show_combo(combo_count)
+		GameAudio.play_sfx("combo", null, -4.0, 1.0 + 0.05 * minf(combo_count, 8))
+		Progress.event("combo", combo_count)
 
 
 func _on_shovel_body_entered(body: Node3D) -> void:
@@ -663,6 +1010,7 @@ func _on_shovel_body_entered(body: Node3D) -> void:
 		return
 
 	(body as TiboEnemy).take_hit(shovel_damage)
+	GameAudio.play_sfx("shovel", (body as Node3D).global_position + Vector3(0, 1.2, 0))
 
 
 func _on_tibo_hit_player(damage: int) -> void:
@@ -673,6 +1021,7 @@ func _on_tibo_hit_player(damage: int) -> void:
 		damage = int(damage * (1.0 - GUARD_REDUCTION))
 
 	haptic_both(0.8, 0.15)
+	damage_this_wave = true
 
 	player_health = max(0, player_health - damage)
 	_update_hud()
@@ -684,6 +1033,9 @@ func _on_tibo_hit_player(damage: int) -> void:
 func _on_tibo_defeated(_tibo: Node) -> void:
 	if game_state != "playing":
 		return
+
+	Progress.event("ko")
+	_maybe_drop_beer(_tibo)
 
 	active_tibos = max(0, active_tibos - 1)
 	wave_defeated += 1
@@ -723,12 +1075,33 @@ func _game_over() -> void:
 	right_hit_area.set_deferred("monitoring", false)
 
 	_clear_tibos()
+	_clear_pickups()
+	_finish_run()
 
 	health_hud.visible = true
-	health_hud.text = "LES TIBO T'ONT EU !\nRetour au menu..."
+	health_hud.text = "LES TIBO T'ONT EU !"
+	GameAudio.play_sfx("gameover")
 
-	await get_tree().create_timer(3.0).timeout
-	_show_menu()
+
+func _finish_run() -> void:
+	var final_score := int(GameFeedback.score)
+	var is_record := Progress.submit_run(selected_mode, selected_difficulty, final_score)
+
+	end_stats = {
+		"score": final_score,
+		"wave": wave,
+		"kills": int(GameFeedback.ko_count),
+		"best_combo": best_combo,
+		"seconds": int(run_time),
+		"record": Progress.get_record(selected_mode, selected_difficulty),
+		"new_record": is_record,
+		"achievements": Progress.new_this_run.duplicate(),
+		"unlocked": Progress.unlocked_count(),
+		"total": Progress.total_count(),
+	}
+
+	if is_record:
+		GameAudio.play_sfx("record")
 
 
 func _spawn_beers() -> void:

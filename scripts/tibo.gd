@@ -521,6 +521,7 @@ func recoil() -> void:
 	_flash_hit(Color(0.4, 0.7, 1.0))
 	_end_warning()
 
+	Progress.event("parry")
 	var chest := global_position + Vector3(0, 1.3, 0)
 	CombatFX.spark(chest, Color(0.45, 0.8, 1.0), 34)
 	CombatFX.float_text(chest + Vector3(0, 0.35, 0), "PARADE !", Color(0.5, 0.85, 1.0), 80)
@@ -816,6 +817,7 @@ func take_hit(amount: int, power: float = 1.0) -> void:
 			guard_timer = 0.0
 			_set_tint(Color(1, 1, 1, 0))
 			name_label.modulate = base_label_color
+			Progress.event("guard_break")
 			GameFeedback.show_message("GARDE BRISEE !", 1.0)
 			CombatFX.float_text(global_position + Vector3(0, 2.0, 0), "BRISEE !", Color(1.0, 0.8, 0.2), 80)
 			amount = int(amount * 1.2)

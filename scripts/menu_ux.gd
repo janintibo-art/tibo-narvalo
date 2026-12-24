@@ -9,6 +9,9 @@ const BUTTON_MODE := "mode"
 const BUTTON_DIFFICULTY := "difficulty"
 const BUTTON_START := "start"
 const BUTTON_GRAPHICS := "graphics"
+const BUTTON_REPLAY := "replay"
+const BUTTON_HOME := "home"
+const END_DELAY := 1.2
 const LOGO_PATH := "res://assets/ui/logo.png"
 
 var main: Node
@@ -29,6 +32,16 @@ var gaze_target: Area3D
 var gaze_hold := 0.0
 var activate_cooldown := 0.0
 var was_menu := false
+var end_root: Node3D
+var end_buttons: Array[Area3D] = []
+var active_buttons: Array[Area3D] = []
+var end_stats_label: Label3D
+var end_record_label: Label3D
+var end_extra_label: Label3D
+var end_hint_label: Label3D
+var end_timer := 0.0
+var end_was := false
+var end_active := false
 var settle_timer := 0.0
 var left_beam: MeshInstance3D
 var right_beam: MeshInstance3D
@@ -54,22 +67,42 @@ func _process(delta: float) -> void:
 		return
 	var state := String(state_value)
 	var menu_active := state == "menu"
+	if state == "game_over":
+		end_timer += delta
+	else:
+		end_timer = 0.0
+	end_active = state == "game_over" and end_timer >= END_DELAY
+	if end_active and not end_was:
+		_refresh_end()
+		settle_timer = 0.8
+		_place_menu()
 	if menu_active and not was_menu:
 		_on_menu_opened()
+	var interactive := menu_active or end_active
 	ui_root.visible = menu_active
+	if end_root:
+		end_root.visible = end_active
 	if left_marker:
-		left_marker.visible = menu_active
+		left_marker.visible = interactive
 	if right_marker:
-		right_marker.visible = menu_active
+		right_marker.visible = interactive
 	if reticle:
-		reticle.visible = menu_active
-	if menu_active:
+		reticle.visible = interactive
+	active_buttons = end_buttons if end_active else buttons
+	if interactive:
 		_hide_legacy_menu()
 		_keep_menu_in_view(delta)
 		_update_interaction(delta)
 	else:
 		_reset_gaze()
 	was_menu = menu_active
+	end_was = end_active
+
+
+func _active_root() -> Node3D:
+	if end_active and end_root != null:
+		return end_root
+	return ui_root
 
 
 func _try_bind() -> void:
@@ -87,6 +120,7 @@ func _try_bind() -> void:
 		right_hand = xr_camera.get_parent().get_node_or_null("RightHand") as XRController3D
 	if ui_root == null:
 		_build_ui()
+		_build_end_ui()
 	if left_marker == null and left_hand:
 		left_marker = _create_hand_marker(Color(0.16, 0.80, 1.0))
 		left_hand.add_child(left_marker)
@@ -222,7 +256,7 @@ func _make_label(text_value: String, pos: Vector3, size: int, px: float) -> Labe
 	return label
 
 
-func _add_button(text_value: String, button_type: String, value: String, pos: Vector3, size: Vector3, color: Color) -> void:
+func _add_button(text_value: String, button_type: String, value: String, pos: Vector3, size: Vector3, color: Color, for_end: bool = false) -> void:
 	var area := Area3D.new()
 	area.name = "%s_%s" % [button_type, value]
 	area.position = pos
@@ -255,8 +289,12 @@ func _add_button(text_value: String, button_type: String, value: String, pos: Ve
 	label.outline_size = 6
 	area.add_child(label)
 	area.set_meta("label_node", label)
-	ui_root.add_child(area)
-	buttons.append(area)
+	if for_end:
+		end_root.add_child(area)
+		end_buttons.append(area)
+	else:
+		ui_root.add_child(area)
+		buttons.append(area)
 
 
 func _create_hand_marker(color: Color) -> MeshInstance3D:
@@ -346,22 +384,24 @@ func _flat_forward() -> Vector3:
 
 
 func _place_menu() -> void:
-	if ui_root == null or xr_camera == null:
+	var root := _active_root()
+	if root == null or xr_camera == null:
 		return
 	var forward := _flat_forward()
 	var target_position := xr_camera.global_position + forward * MENU_DISTANCE
 	target_position.y = xr_camera.global_position.y - 0.06
-	ui_root.global_position = target_position
+	root.global_position = target_position
 	# +Z du menu doit regarder le joueur : on vise un point derriere le menu.
-	ui_root.look_at(target_position + forward, Vector3.UP)
+	root.look_at(target_position + forward, Vector3.UP)
 
 
 func _keep_menu_in_view(delta: float) -> void:
+	var root := _active_root()
 	if settle_timer > 0.0:
 		settle_timer -= delta
 		_place_menu()
 		return
-	var to_menu := ui_root.global_position - xr_camera.global_position
+	var to_menu := root.global_position - xr_camera.global_position
 	var flat := Vector3(to_menu.x, 0.0, to_menu.z)
 	if flat.length() > 3.4 or flat.length() < 0.8:
 		_place_menu()
@@ -438,7 +478,7 @@ func _find_pointed_button() -> Area3D:
 		var direction := -controller.global_transform.basis.z
 		var hit_distance := 99.0
 		var hit_button: Area3D
-		for button in buttons:
+		for button in active_buttons:
 			var distance := _ray_button_distance(button, origin, direction)
 			if distance > 0.0 and distance < hit_distance:
 				hit_distance = distance
@@ -475,7 +515,7 @@ func _ray_button_distance(button: Area3D, origin: Vector3, direction: Vector3) -
 
 
 func _find_touched_button() -> Area3D:
-	for button in buttons:
+	for button in active_buttons:
 		if _controller_inside_button(left_hand, button):
 			return button
 		if _controller_inside_button(right_hand, button):
@@ -500,7 +540,7 @@ func _find_gaze_button() -> Area3D:
 	var forward := -xr_camera.global_transform.basis.z.normalized()
 	var best_button: Area3D
 	var best_dot := 0.982
-	for button in buttons:
+	for button in active_buttons:
 		var to_button := button.global_position - xr_camera.global_position
 		var distance := to_button.length()
 		if distance < 0.8 or distance > 3.0:
@@ -530,14 +570,15 @@ func _reset_gaze() -> void:
 
 
 func _update_dwell_feedback(needed: float = DWELL_TIME) -> void:
-	if instruction_label == null:
+	var hint := end_hint_label if end_active else instruction_label
+	if hint == null:
 		return
 	if gaze_target == null:
-		instruction_label.text = "Vise avec la manette + gachette  •  ou regarde 1 seconde"
+		hint.text = "Vise avec la manette + gachette  •  ou regarde 1 seconde"
 		return
 	var progress := mini(100, int((gaze_hold / needed) * 100.0))
 	var value := String(gaze_target.get_meta("value")).to_upper()
-	instruction_label.text = "%s  •  selection %d%%" % [value, progress]
+	hint.text = "%s  •  selection %d%%" % [value, progress]
 
 
 func _activate_button(button: Area3D) -> void:
@@ -559,6 +600,10 @@ func _activate_button(button: Area3D) -> void:
 		if label_node is Label3D:
 			(label_node as Label3D).text = "GRAPHISME : " + GraphicsQuality.label()
 		_refresh_selection()
+	elif button_type == BUTTON_REPLAY:
+		main.call("_replay")
+	elif button_type == BUTTON_HOME:
+		main.call("_go_home")
 	elif button_type == BUTTON_START:
 		main.set("selected_mode", selected_mode)
 		main.set("selected_difficulty", selected_difficulty)
@@ -609,3 +654,84 @@ func _get_description_text() -> String:
 		difficulty_text = "3 Tibo actifs"
 	var graphics_text := "Graphisme : " + GraphicsQuality.label()
 	return "%s\n%s\n%s" % [mode_text, difficulty_text, graphics_text]
+
+
+func _build_end_ui() -> void:
+	end_root = Node3D.new()
+	end_root.name = "EndScreen"
+	get_tree().current_scene.add_child(end_root)
+	end_root.visible = false
+
+	var card := MeshInstance3D.new()
+	var box := BoxMesh.new()
+	box.size = Vector3(1.9, 1.55, 0.035)
+	card.mesh = box
+	card.position = Vector3(0, 0.0, 0.005)
+	var card_mat := StandardMaterial3D.new()
+	card_mat.albedo_color = Color(0.13, 0.04, 0.07)
+	card_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	card.material_override = card_mat
+	end_root.add_child(card)
+
+	var accent := MeshInstance3D.new()
+	var accent_box := BoxMesh.new()
+	accent_box.size = Vector3(1.8, 0.02, 0.02)
+	accent.mesh = accent_box
+	accent.position = Vector3(0, 0.62, 0.035)
+	var accent_mat := StandardMaterial3D.new()
+	accent_mat.albedo_color = Color(1.0, 0.35, 0.2)
+	accent_mat.emission_enabled = true
+	accent_mat.emission = Color(1.0, 0.35, 0.2)
+	accent_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	accent.material_override = accent_mat
+	end_root.add_child(accent)
+
+	var title := _make_label("PARTIE TERMINEE", Vector3(0, 0.50, 0.07), 40, 0.0030)
+	title.modulate = Color(1.0, 0.85, 0.80)
+	end_root.add_child(title)
+
+	end_stats_label = _make_label("", Vector3(0, 0.12, 0.07), 24, 0.0027)
+	end_root.add_child(end_stats_label)
+
+	end_record_label = _make_label("", Vector3(0, -0.22, 0.07), 26, 0.0028)
+	end_root.add_child(end_record_label)
+
+	end_extra_label = _make_label("", Vector3(0, -0.36, 0.07), 18, 0.0025)
+	end_extra_label.modulate = Color(0.85, 0.92, 1.0)
+	end_root.add_child(end_extra_label)
+
+	_add_button("REJOUER", BUTTON_REPLAY, "replay", Vector3(-0.48, -0.55, 0.075), Vector3(0.78, 0.22, 0.07), Color(0.08, 0.60, 0.24), true)
+	_add_button("ACCUEIL", BUTTON_HOME, "home", Vector3(0.48, -0.55, 0.075), Vector3(0.78, 0.22, 0.07), Color(0.10, 0.40, 0.85), true)
+
+	end_hint_label = _make_label("Vise avec la manette + gachette  •  ou regarde 1 seconde", Vector3(0, -0.72, 0.07), 17, 0.00235)
+	end_hint_label.modulate = Color(0.86, 0.93, 1.0)
+	end_root.add_child(end_hint_label)
+
+
+func _refresh_end() -> void:
+	if main == null or end_stats_label == null:
+		return
+	var stats = main.get("end_stats")
+	if not stats is Dictionary:
+		return
+	var data := stats as Dictionary
+	var seconds := int(data.get("seconds", 0))
+	end_stats_label.text = "SCORE  %06d\nVAGUE %d    KO %d\nMEILLEUR COMBO x%d    TEMPS %d:%02d" % [
+		int(data.get("score", 0)),
+		int(data.get("wave", 0)),
+		int(data.get("kills", 0)),
+		int(data.get("best_combo", 0)),
+		seconds / 60,
+		seconds % 60,
+	]
+	if bool(data.get("new_record", false)):
+		end_record_label.text = "NOUVEAU RECORD !"
+		end_record_label.modulate = Color(1.0, 0.85, 0.25)
+	else:
+		end_record_label.text = "RECORD : %06d" % int(data.get("record", 0))
+		end_record_label.modulate = Color(0.85, 0.9, 1.0)
+	var extra := "SUCCES : %d/%d" % [int(data.get("unlocked", 0)), int(data.get("total", 0))]
+	var fresh = data.get("achievements", [])
+	if fresh is Array and not (fresh as Array).is_empty():
+		extra += "    NOUVEAU : " + ", ".join(PackedStringArray(fresh))
+	end_extra_label.text = extra
