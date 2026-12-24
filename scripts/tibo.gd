@@ -99,6 +99,7 @@ var bar_fill_material: StandardMaterial3D
 
 
 func _ready() -> void:
+	process_mode = Node.PROCESS_MODE_PAUSABLE
 	_apply_kind()
 	base_model_scale = model_pivot.scale
 	health = max_health

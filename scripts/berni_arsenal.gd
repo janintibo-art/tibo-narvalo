@@ -162,6 +162,9 @@ func _set_all_hits(enabled: bool) -> void:
 
 
 func _on_weapon_body_entered(body: Node3D) -> void:
+	if get_tree().paused:
+		return
+
 	if main == null:
 		return
 

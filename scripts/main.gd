@@ -80,6 +80,7 @@ var beer_scenes: Array[PackedScene] = []
 
 
 func _ready() -> void:
+	process_mode = Node.PROCESS_MODE_ALWAYS
 	randomize()
 
 	left_hit_area.collision_mask = 3
@@ -118,6 +119,10 @@ func _ready() -> void:
 
 func _physics_process(delta: float) -> void:
 	if xr_camera == null:
+		return
+
+	if get_tree().paused:
+		_check_home_gesture(delta)
 		return
 
 	_update_hand_speeds(delta)
@@ -206,7 +211,7 @@ func _check_home_gesture(delta: float) -> void:
 
 	if pressed and not menu_button_was:
 		menu_button_was = true
-		_go_home()
+		_toggle_pause()
 		return
 
 	menu_button_was = pressed
@@ -227,9 +232,27 @@ func _check_home_gesture(delta: float) -> void:
 		home_hold = 0.0
 
 
+func _toggle_pause() -> void:
+	if game_state != "playing":
+		return
+
+	var now_paused := not get_tree().paused
+	get_tree().paused = now_paused
+	GameAudio.play_sfx("back")
+
+	if now_paused:
+		GameFeedback.show_message("PAUSE - MENU : REPRENDRE / A+X : ACCUEIL", 600.0)
+	else:
+		GameFeedback.show_message("", 0.01)
+
+
 func _go_home() -> void:
 	if game_state != "playing" and game_state != "game_over":
 		return
+
+	if get_tree().paused:
+		get_tree().paused = false
+		GameFeedback.show_message("", 0.01)
 
 	GameAudio.play_sfx("back")
 	_clear_pickups()
@@ -706,6 +729,7 @@ func _enable_passthrough() -> void:
 
 
 func _show_menu() -> void:
+	get_tree().paused = false
 	game_state = "menu"
 	game_over = false
 	wave_transition_pending = false
@@ -956,6 +980,9 @@ func _pick_kind() -> String:
 
 
 func _on_hand_body_entered(body: Node3D, hand_name: String) -> void:
+	if get_tree().paused:
+		return
+
 	if game_state != "playing" or game_over:
 		return
 
@@ -1000,6 +1027,9 @@ func _on_hand_body_entered(body: Node3D, hand_name: String) -> void:
 
 
 func _on_shovel_body_entered(body: Node3D) -> void:
+	if get_tree().paused:
+		return
+
 	if game_state != "playing" or game_over:
 		return
 

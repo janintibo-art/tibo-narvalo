@@ -15,6 +15,7 @@ var tag: Label3D
 
 
 func _ready() -> void:
+	process_mode = Node.PROCESS_MODE_PAUSABLE
 	add_to_group("beer_pickup")
 	_build_visual()
 

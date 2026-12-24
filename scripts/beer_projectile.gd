@@ -28,6 +28,7 @@ func _init() -> void:
 
 
 func _ready() -> void:
+	process_mode = Node.PROCESS_MODE_PAUSABLE
 	camera = get_tree().get_first_node_in_group("xr_camera") as Node3D
 
 	var shape_node := CollisionShape3D.new()
