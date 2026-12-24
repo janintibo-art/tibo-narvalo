@@ -148,7 +148,65 @@ func _physics_process(delta: float) -> void:
 		guard_hold = 0.0
 
 	_process_pickups(delta)
+	_update_low_health(delta)
 	_check_home_gesture(delta)
+
+
+# --- alerte vie basse : bords rouges + battement de coeur ---
+
+var vignette: MeshInstance3D
+var vignette_alpha := 0.0
+var heartbeat_timer := 0.0
+
+
+func _build_vignette() -> void:
+	var shader := Shader.new()
+	shader.code = """shader_type spatial;
+render_mode unshaded, cull_disabled, depth_test_disabled, blend_mix;
+uniform float strength = 0.0;
+void fragment() {
+	float d = length(UV - vec2(0.5)) * 2.0;
+	float edge = smoothstep(0.45, 1.05, d);
+	ALBEDO = vec3(0.85, 0.02, 0.02);
+	ALPHA = edge * strength;
+}
+"""
+	var mat := ShaderMaterial.new()
+	mat.shader = shader
+	mat.render_priority = 100
+	var quad := QuadMesh.new()
+	quad.size = Vector2(1.2, 1.2)
+	vignette = MeshInstance3D.new()
+	vignette.mesh = quad
+	vignette.material_override = mat
+	vignette.position = Vector3(0, 0, -0.35)
+	vignette.visible = false
+	vignette.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	xr_camera.add_child(vignette)
+
+
+func _update_low_health(delta: float) -> void:
+	if vignette == null:
+		_build_vignette()
+
+	var low := player_health <= 35 and player_health > 0
+	var target := 0.0
+
+	if low:
+		target = 0.35 + 0.35 * (1.0 - float(player_health) / 35.0)
+		heartbeat_timer -= delta
+
+		if heartbeat_timer <= 0.0:
+			heartbeat_timer = 0.55 + 0.5 * float(player_health) / 35.0
+			vignette_alpha = target + 0.25
+			GameAudio.play_sfx("block", null, -7.0, 0.45)
+			haptic_both(0.25, 0.08)
+	else:
+		heartbeat_timer = 0.0
+
+	vignette_alpha = move_toward(vignette_alpha, target * (0.6 if low else 0.0), delta * 1.2)
+	vignette.visible = vignette_alpha > 0.01
+	(vignette.material_override as ShaderMaterial).set_shader_parameter("strength", clampf(vignette_alpha, 0.0, 0.9))
 
 
 func _update_hand_speeds(delta: float) -> void:
@@ -728,7 +786,15 @@ func _enable_passthrough() -> void:
 		xr_interface.environment_blend_mode = XRInterface.XR_ENV_BLEND_MODE_ADDITIVE
 
 
+func _hide_vignette() -> void:
+	vignette_alpha = 0.0
+
+	if vignette:
+		vignette.visible = false
+
+
 func _show_menu() -> void:
+	_hide_vignette()
 	get_tree().paused = false
 	game_state = "menu"
 	game_over = false
@@ -1094,6 +1160,7 @@ func _next_wave_after_pause() -> void:
 
 
 func _game_over() -> void:
+	_hide_vignette()
 	if game_over:
 		return
 
