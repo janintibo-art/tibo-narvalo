@@ -663,6 +663,9 @@ static func _get_shadow_texture() -> ImageTexture:
 
 
 func _build_shadow() -> void:
+	if not GraphicsQuality.shadows_enabled:
+		return
+
 	var quad := QuadMesh.new()
 	quad.size = Vector2(1.1, 1.1)
 

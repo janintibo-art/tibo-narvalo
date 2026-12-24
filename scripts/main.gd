@@ -669,7 +669,7 @@ func _spawn_beers() -> void:
 	var center := xr_camera.global_position
 	var floor_y := center.y - 1.65
 
-	for i in range(8):
+	for i in range(GraphicsQuality.beer_count):
 		var packed := beer_scenes[randi() % beer_scenes.size()]
 		var beer := packed.instantiate()
 

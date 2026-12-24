@@ -11,6 +11,7 @@ CombatFX="*res://scripts/combat_fx.gd"
 ThreatRadar="*res://scripts/threat_radar.gd"
 GameFeedback="*res://scripts/game_feedback.gd"
 BossDirector="*res://scripts/boss_director.gd"
+GraphicsQuality="*res://scripts/graphics_quality.gd"
 MenuUX="*res://scripts/menu_ux.gd"
 BerniArsenal="*res://scripts/berni_arsenal.gd"
 
@@ -21,7 +22,7 @@ window/size/viewport_height=720
 
 [rendering]
 
-anti_aliasing/quality/msaa_3d=2
+anti_aliasing/quality/msaa_3d=1
 
 textures/vram_compression/import_etc2_astc=true
 

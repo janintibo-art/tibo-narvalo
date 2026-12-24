@@ -8,6 +8,7 @@ const DIFF_HARD := "difficile"
 const BUTTON_MODE := "mode"
 const BUTTON_DIFFICULTY := "difficulty"
 const BUTTON_START := "start"
+const BUTTON_GRAPHICS := "graphics"
 const LOGO_PATH := "res://assets/ui/logo.png"
 
 var main: Node
@@ -145,7 +146,8 @@ func _build_ui() -> void:
 	ui_root.add_child(description_label)
 
 	_add_button("LANCER LA PARTIE", BUTTON_START, "start", Vector3(0, -0.68, 0.085), Vector3(1.05, 0.22, 0.08), Color(0.50, 0.16, 0.86))
-	instruction_label = _make_label("Vise avec la manette + gachette  •  ou regarde 1 seconde", Vector3(0, -0.86, 0.07), 17, 0.00235)
+	_add_button("GRAPHISME : " + GraphicsQuality.label(), BUTTON_GRAPHICS, "graphics", Vector3(0, -0.93, 0.08), Vector3(0.90, 0.15, 0.07), Color(0.16, 0.30, 0.46))
+	instruction_label = _make_label("Vise avec la manette + gachette  •  ou regarde 1 seconde", Vector3(0, -1.08, 0.07), 17, 0.00235)
 	instruction_label.modulate = Color(0.86, 0.93, 1.0)
 	ui_root.add_child(instruction_label)
 	_refresh_selection()
@@ -252,6 +254,7 @@ func _add_button(text_value: String, button_type: String, value: String, pos: Ve
 	var label := _make_label(text_value, Vector3(0, 0, size.z * 0.65), 24, 0.00255)
 	label.outline_size = 6
 	area.add_child(label)
+	area.set_meta("label_node", label)
 	ui_root.add_child(area)
 	buttons.append(area)
 
@@ -550,6 +553,12 @@ func _activate_button(button: Area3D) -> void:
 		selected_difficulty = value
 		main.set("selected_difficulty", value)
 		_refresh_selection()
+	elif button_type == BUTTON_GRAPHICS:
+		GraphicsQuality.cycle_level()
+		var label_node = button.get_meta("label_node")
+		if label_node is Label3D:
+			(label_node as Label3D).text = "GRAPHISME : " + GraphicsQuality.label()
+		_refresh_selection()
 	elif button_type == BUTTON_START:
 		main.set("selected_mode", selected_mode)
 		main.set("selected_difficulty", selected_difficulty)
@@ -598,4 +607,5 @@ func _get_description_text() -> String:
 		difficulty_text = "2 Tibo actifs"
 	elif selected_difficulty == DIFF_HARD:
 		difficulty_text = "3 Tibo actifs"
-	return "%s\n%s" % [mode_text, difficulty_text]
+	var graphics_text := "Graphisme : " + GraphicsQuality.label()
+	return "%s\n%s\n%s" % [mode_text, difficulty_text, graphics_text]

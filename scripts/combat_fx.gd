@@ -213,7 +213,7 @@ func _spawn_burst(
 	var particles := CPUParticles3D.new()
 	particles.one_shot = true
 	particles.emitting = false
-	particles.amount = amount
+	particles.amount = maxi(4, int(amount * GraphicsQuality.fx_scale))
 	particles.lifetime = lifetime
 	particles.explosiveness = 1.0
 	particles.direction = Vector3.UP
