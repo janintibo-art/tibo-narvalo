@@ -31,6 +31,13 @@ var shovel_damage := 100
 var game_over := false
 var menu_input_locked := false
 
+const GUARD_HOLD := 0.12
+const GUARD_REDUCTION := 0.65
+const DUCK_DROP := 0.25
+
+var guard_hold := 0.0
+var standing_y := 0.0
+
 var menu_root: Node3D
 var menu_status: Label3D
 var shovel_root: Node3D
@@ -82,6 +89,58 @@ func _ready() -> void:
 		xr_interface.session_focussed.connect(_on_session_focussed)
 
 	call_deferred("_enable_passthrough")
+
+
+func _physics_process(delta: float) -> void:
+	if game_state != "playing" or xr_camera == null:
+		guard_hold = 0.0
+		standing_y = xr_camera.global_position.y if xr_camera else 0.0
+		return
+
+	var head_y := xr_camera.global_position.y
+	standing_y = maxf(head_y, standing_y - delta * 0.02)
+
+	if _hands_in_guard():
+		guard_hold += delta
+	else:
+		guard_hold = 0.0
+
+
+# Garde : les deux poings devant le visage.
+func _hands_in_guard() -> bool:
+	if left_hand == null or right_hand == null:
+		return false
+
+	if not left_hand.get_is_active() or not right_hand.get_is_active():
+		return false
+
+	if selected_mode == MODE_BERNI:
+		return false
+
+	var head := xr_camera.global_position
+
+	for hand in [left_hand, right_hand]:
+		var offset: Vector3 = (hand as Node3D).global_position - head
+		var flat := Vector2(offset.x, offset.z).length()
+
+		if flat > 0.45 or offset.y < -0.40 or offset.y > 0.15:
+			return false
+
+	return true
+
+
+func is_guarding() -> bool:
+	return game_state == "playing" and guard_hold >= GUARD_HOLD
+
+
+func is_ducking() -> bool:
+	return game_state == "playing" and standing_y - xr_camera.global_position.y > DUCK_DROP
+
+
+func haptic_both(strength: float, seconds: float) -> void:
+	for hand in [left_hand, right_hand]:
+		if hand != null and (hand as XRController3D).get_is_active():
+			(hand as XRController3D).trigger_haptic_pulse("haptic", 0.0, strength, seconds, 0.0)
 
 
 func _create_runtime_objects() -> void:
@@ -492,6 +551,10 @@ func _start_game() -> void:
 	else:
 		max_active_tibos = 3
 
+	TiboEnemy.max_attackers = 2 if selected_difficulty == DIFF_HARD else 1
+	standing_y = xr_camera.global_position.y
+	guard_hold = 0.0
+
 	var berni_enabled := selected_mode == MODE_BERNI
 	shovel_root.visible = berni_enabled
 	shovel_hit_area.set_deferred("monitoring", berni_enabled)
@@ -584,6 +647,10 @@ func _on_hand_body_entered(body: Node3D, hand_name: String) -> void:
 
 	(body as TiboEnemy).take_hit(damage)
 
+	var hand := left_hand if hand_name == "left" else right_hand
+	if hand != null and hand.get_is_active():
+		hand.trigger_haptic_pulse("haptic", 0.0, 0.7, 0.08, 0.0)
+
 
 func _on_shovel_body_entered(body: Node3D) -> void:
 	if game_state != "playing" or game_over:
@@ -601,6 +668,11 @@ func _on_shovel_body_entered(body: Node3D) -> void:
 func _on_tibo_hit_player(damage: int) -> void:
 	if game_state != "playing" or game_over:
 		return
+
+	if is_guarding():
+		damage = int(damage * (1.0 - GUARD_REDUCTION))
+
+	haptic_both(0.8, 0.15)
 
 	player_health = max(0, player_health - damage)
 	_update_hud()

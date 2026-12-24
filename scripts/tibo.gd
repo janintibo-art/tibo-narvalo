@@ -19,6 +19,12 @@ const BAR_WIDTH := 0.60
 const BAR_HEIGHT := 0.07
 const THROW_RANGE_MAX := 3.6
 const THROW_RANGE_MIN := 2.0
+const GUARD_BREAK_DAMAGE := 90
+const DOWN_TIME := 1.4
+const RISE_TIME := 0.55
+const GUARD_TIME := 2.6
+
+static var max_attackers := 1
 
 var health: int
 var player_camera: XRCamera3D
@@ -62,6 +68,18 @@ var dodge_timer := 0.0
 var dodge_cooldown := 0.0
 var dodge_velocity := Vector3.ZERO
 
+var flank_side := 1.0
+var role_timer := 0.0
+var is_flanker := false
+var combo_left := 0
+var combo_index := 0
+var knockdowns_done := 0
+var downed_timer := 0.0
+var rising_timer := 0.0
+var guard_timer := 0.0
+var down_amount := 0.0
+var down_tween: Tween
+
 static var shadow_texture: ImageTexture
 var flash_color := Color(1.0, 0.1, 0.05)
 
@@ -90,6 +108,8 @@ func _ready() -> void:
 	dash_cooldown = randf_range(2.0, 4.0)
 	strafe_dir = 1.0 if randf() < 0.5 else -1.0
 	strafe_timer = randf_range(1.0, 2.5)
+	flank_side = 1.0 if randf() < 0.5 else -1.0
+	role_timer = randf_range(0.0, 0.3)
 
 	player_camera = get_tree().get_first_node_in_group("xr_camera") as XRCamera3D
 	animation_player = _find_animation_player(self)
@@ -154,6 +174,41 @@ func _physics_process(delta: float) -> void:
 		velocity = Vector3.ZERO
 		return
 
+	if downed_timer > 0.0:
+		downed_timer -= delta
+		velocity = Vector3.ZERO
+		_play_move(walk_animation, 0.0)
+		_update_flinch()
+
+		if downed_timer <= 0.0:
+			_start_rising()
+
+		return
+
+	if rising_timer > 0.0:
+		rising_timer -= delta
+		velocity = Vector3.ZERO
+		_update_flinch()
+
+		if rising_timer <= 0.0:
+			_start_guard()
+
+		return
+
+	if guard_timer > 0.0:
+		guard_timer -= delta
+		velocity = Vector3.ZERO
+		_play_move(walk_animation, 0.0)
+		var pulse_guard := 0.30 + 0.15 * sin(Time.get_ticks_msec() * 0.015)
+		_set_tint(Color(0.35, 0.65, 1.0, pulse_guard))
+
+		if guard_timer <= 0.0:
+			_set_tint(Color(1, 1, 1, 0))
+			name_label.modulate = base_label_color
+			attack_timer = randf_range(0.3, 0.7)
+
+		return
+
 	if stagger_timer > 0.0:
 		stagger_timer -= delta
 		velocity = knockback
@@ -163,6 +218,7 @@ func _physics_process(delta: float) -> void:
 		return
 
 	_update_flinch()
+	_update_role(delta)
 
 	dodge_cooldown = maxf(0.0, dodge_cooldown - delta)
 	dash_cooldown = maxf(0.0, dash_cooldown - delta)
@@ -207,6 +263,14 @@ func _physics_process(delta: float) -> void:
 
 			high_attack = false
 
+			if combo_left > 0 and not is_thrower and not is_dead:
+				combo_left -= 1
+				combo_index += 1
+				_start_attack(true)
+				return
+
+			combo_index = 0
+
 			if not is_thrower and randf() < 0.4:
 				retreat_timer = randf_range(0.5, 0.9)
 		return
@@ -244,6 +308,10 @@ func _melee_move(delta: float, to_player: Vector3, distance: float) -> void:
 
 		var curve := 0.55 if distance < 3.2 else 0.0
 		var move_direction := (direction + tangent * curve).normalized()
+		var flank_direction := _flank_direction(distance)
+
+		if flank_direction != Vector3.ZERO:
+			move_direction = flank_direction
 		velocity = move_direction * move_speed
 		velocity.y = 0.0
 		move_and_slide()
@@ -260,8 +328,11 @@ func _melee_move(delta: float, to_player: Vector3, distance: float) -> void:
 		attack_timer -= delta
 
 		if attack_timer <= 0.0:
-			_start_attack()
-			attack_timer = attack_repeat
+			if _attack_slot_free():
+				_start_attack()
+				attack_timer = attack_repeat
+			else:
+				attack_timer = 0.25
 
 
 func _play_move_forward() -> void:
@@ -442,20 +513,210 @@ func recoil() -> void:
 		return
 
 	attack_in_progress = false
-	attack_timer = maxf(attack_timer, 1.0)
-	stagger_total = 0.6
-	stagger_timer = 0.6
+	combo_left = 0
+	attack_timer = maxf(attack_timer, 1.2)
+	stun_timer = 1.3
+	stagger_total = 0.75
+	stagger_timer = 0.75
 	_flash_hit(Color(0.4, 0.7, 1.0))
+	_end_warning()
+
+	var chest := global_position + Vector3(0, 1.3, 0)
+	CombatFX.spark(chest, Color(0.45, 0.8, 1.0), 34)
+	CombatFX.float_text(chest + Vector3(0, 0.35, 0), "PARADE !", Color(0.5, 0.85, 1.0), 80)
+	GameAudio.play_sfx("block", global_position + Vector3(0, 1.2, 0), 2.0)
+
+	var main := get_tree().current_scene
+
+	if main != null and main.has_method("haptic_both"):
+		main.call("haptic_both", 0.9, 0.2)
+
+	_hit_freeze(0.09)
 
 	if player_camera:
 		var away := global_position - player_camera.global_position
 		away.y = 0.0
 
 		if away.length_squared() > 0.0001:
-			knockback = away.normalized() * 2.6
+			knockback = away.normalized() * 2.8
 
 
-func _start_attack() -> void:
+func _hit_freeze(seconds: float) -> void:
+	if Engine.time_scale < 0.99:
+		return
+
+	Engine.time_scale = 0.2
+	await get_tree().create_timer(seconds, true, false, true).timeout
+	Engine.time_scale = 1.0
+
+
+func _attack_slot_free() -> bool:
+	var busy := 0
+
+	for node in get_tree().get_nodes_in_group("tibo"):
+		var other := node as TiboEnemy
+
+		if other == null or other == self or other.is_dead:
+			continue
+
+		if other.attack_in_progress:
+			busy += 1
+
+	return busy < max_attackers
+
+
+func _update_role(delta: float) -> void:
+	role_timer -= delta
+
+	if role_timer > 0.0 or player_camera == null:
+		return
+
+	role_timer = 0.35
+	var forward := -player_camera.global_transform.basis.z
+	forward.y = 0.0
+
+	if forward.length_squared() < 0.01:
+		return
+
+	forward = forward.normalized()
+	var my_dot := _front_dot(forward, self)
+	is_flanker = false
+
+	for node in get_tree().get_nodes_in_group("tibo"):
+		var other := node as TiboEnemy
+
+		if other == null or other == self or other.is_dead or other.is_thrower:
+			continue
+
+		if _front_dot(forward, other) > my_dot + 0.001:
+			is_flanker = true
+			break
+
+
+func _front_dot(forward: Vector3, enemy: Node3D) -> float:
+	var offset := enemy.global_position - player_camera.global_position
+	offset.y = 0.0
+
+	if offset.length_squared() < 0.0001:
+		return 1.0
+
+	return forward.dot(offset.normalized())
+
+
+# Les Tibo en renfort contournent le joueur pour attaquer par derriere.
+func _flank_direction(distance: float) -> Vector3:
+	if not is_flanker or distance < 1.4 or player_camera == null:
+		return Vector3.ZERO
+
+	var forward := -player_camera.global_transform.basis.z
+	forward.y = 0.0
+
+	if forward.length_squared() < 0.01:
+		return Vector3.ZERO
+
+	var back := -forward.normalized()
+	var offset := global_position - player_camera.global_position
+	offset.y = 0.0
+
+	if offset.length_squared() < 0.0001:
+		return Vector3.ZERO
+
+	var current := offset.normalized()
+
+	if current.dot(back) > 0.55:
+		return Vector3.ZERO
+
+	# On tourne autour du joueur (sans se rapprocher) par le chemin le plus court vers son dos.
+	var turn := current.cross(back).y
+	var turn_sign := 1.0 if turn > 0.0 else -1.0
+
+	if absf(turn) < 0.15:
+		turn_sign = flank_side
+
+	var tangent := current.rotated(Vector3.UP, PI * 0.5 * turn_sign)
+	var radius := offset.length()
+	var wanted_radius := clampf(radius, 2.0, 3.2)
+	var radial := current * (wanted_radius - radius) * 1.5
+
+	return (tangent + radial).normalized()
+
+
+func _roll_combo(wave_number: int, easy: bool) -> int:
+	if wave_number < 3:
+		return 0
+
+	var chance := clampf((wave_number - 2) * 0.12, 0.0, 0.5)
+
+	if easy:
+		chance *= 0.5
+
+	if kind == "costaud":
+		chance *= 1.5
+
+	if randf() >= chance:
+		return 0
+
+	return 2 if wave_number >= 5 and randf() < 0.4 else 1
+
+
+func _announce_if_behind() -> void:
+	if player_camera == null:
+		return
+
+	var forward := -player_camera.global_transform.basis.z
+	forward.y = 0.0
+	var offset := global_position - player_camera.global_position
+	offset.y = 0.0
+
+	if forward.length_squared() < 0.01 or offset.length_squared() < 0.0001:
+		return
+
+	if forward.normalized().dot(offset.normalized()) < -0.35:
+		GameFeedback.show_message("DERRIERE !", 0.9)
+		GameAudio.play_sfx("alert", null, -3.0, 0.85)
+
+
+func _knockdown() -> void:
+	knockdowns_done += 1
+	attack_in_progress = false
+	combo_left = 0
+	dash_state = 0
+	dash_lean = 0.0
+	retreat_timer = 0.0
+	stagger_timer = 0.0
+	downed_timer = DOWN_TIME
+	_end_warning()
+	name_label.modulate = base_label_color
+
+	var head := global_position + Vector3(0, 1.6, 0)
+	CombatFX.float_text(head, "AU SOL !", Color(1.0, 0.85, 0.3), 80)
+	GameAudio.play_sfx("punch_strong", global_position + Vector3(0, 0.5, 0), 0.0, 0.8)
+
+	if down_tween:
+		down_tween.kill()
+
+	down_tween = create_tween()
+	down_tween.tween_property(self, "down_amount", 1.0, 0.22)
+
+
+func _start_rising() -> void:
+	rising_timer = RISE_TIME
+
+	if down_tween:
+		down_tween.kill()
+
+	down_tween = create_tween()
+	down_tween.tween_property(self, "down_amount", 0.0, RISE_TIME).set_ease(Tween.EASE_IN_OUT)
+
+
+func _start_guard() -> void:
+	guard_timer = GUARD_TIME
+	name_label.modulate = Color(0.5, 0.8, 1.0)
+	GameFeedback.show_message("GARDE ! Frappe fort ou attends", 1.4)
+	GameAudio.play_sfx("guard", global_position + Vector3(0, 1.2, 0))
+
+
+func _start_attack(chained: bool = false) -> void:
 	attack_in_progress = true
 
 	var main := get_tree().current_scene
@@ -478,14 +739,31 @@ func _start_attack() -> void:
 
 	high_attack = not is_thrower and wave_number >= 2 and randf() < high_chance
 
-	if high_attack:
+	if not chained:
+		combo_index = 0
+		combo_left = 0 if is_thrower else _roll_combo(wave_number, easy)
+		_announce_if_behind()
+	elif combo_left == 0:
+		high_attack = wave_number >= 2 and randf() < 0.45
+
+	if chained:
+		windup_current = 0.40 if not high_attack else 0.62
+		warn_color = Color(1.0, 0.95, 0.2) if high_attack else Color(1.0, 0.25 + 0.2 * combo_index, 0.1)
+
+		if high_attack:
+			GameFeedback.show_message("BAISSE-TOI !", 0.7)
+		elif combo_index == 1:
+			GameFeedback.show_message("COMBO !", 0.8)
+
+		GameAudio.play_sfx("alert", null, -6.0, 1.0 + 0.18 * combo_index)
+	elif high_attack:
 		windup_current = maxf(windup_time, 0.8)
 		warn_color = Color(1.0, 0.95, 0.2)
 		GameFeedback.show_message("BAISSE-TOI !", 0.9)
 		GameAudio.play_sfx("alert", null, -2.0)
 	else:
 		windup_current = windup_time
-		warn_color = base_warn_color
+		warn_color = base_warn_color if combo_left == 0 else Color(1.0, 0.35, 0.1)
 
 	attack_windup = windup_current
 
@@ -533,6 +811,29 @@ func take_hit(amount: int, power: float = 1.0) -> void:
 	if is_dead:
 		return
 
+	if guard_timer > 0.0:
+		if amount >= GUARD_BREAK_DAMAGE:
+			guard_timer = 0.0
+			_set_tint(Color(1, 1, 1, 0))
+			name_label.modulate = base_label_color
+			GameFeedback.show_message("GARDE BRISEE !", 1.0)
+			CombatFX.float_text(global_position + Vector3(0, 2.0, 0), "BRISEE !", Color(1.0, 0.8, 0.2), 80)
+			amount = int(amount * 1.2)
+			power = 1.4
+		else:
+			var chip := maxi(1, int(amount * 0.3))
+			health = max(1, health - chip)
+			_update_label()
+			_flash_hit(Color(0.4, 0.7, 1.0))
+			CombatFX.spark(global_position + Vector3(0, 1.3, 0), Color(0.5, 0.8, 1.0), 14)
+			CombatFX.float_text(global_position + Vector3(0, 2.0, 0), "GARDE !", Color(0.55, 0.85, 1.0), 70)
+			GameAudio.play_sfx("block", global_position + Vector3(0, 1.2, 0), -2.0, 0.9)
+			return
+
+	amount = int(amount * damage_multiplier())
+	if downed_timer > 0.0 or rising_timer > 0.0:
+		amount = int(amount * 1.5)
+
 	health = max(0, health - amount)
 	_update_label()
 	_flash_hit()
@@ -540,6 +841,16 @@ func take_hit(amount: int, power: float = 1.0) -> void:
 	if health <= 0:
 		_die()
 		return
+
+	if downed_timer > 0.0 or rising_timer > 0.0:
+		return
+
+	var ratio := float(health) / float(max_health)
+
+	if not has_meta("is_boss") and not is_thrower:
+		if (knockdowns_done == 0 and ratio <= 0.5) or (knockdowns_done == 1 and ratio <= 0.25):
+			_knockdown()
+			return
 
 	attack_in_progress = false
 	dash_state = 0
@@ -565,7 +876,7 @@ func _update_flinch() -> void:
 		return
 
 	var amount := clampf(stagger_timer / stagger_total, 0.0, 1.0)
-	model_pivot.rotation = Vector3(-0.35 * amount + dash_lean, PI, 0.0)
+	model_pivot.rotation = Vector3(-0.35 * amount + dash_lean - 1.45 * down_amount, PI, 0.0)
 
 
 func _die() -> void:
