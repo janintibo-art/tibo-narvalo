@@ -196,7 +196,7 @@ func _on_weapon_body_entered(body: Node3D) -> void:
 		right_hand.trigger_haptic_pulse("haptic", 0.0, amplitude, duration, 0.0)
 
 
-func _make_shovel() -> Node3D:
+func _make_shovel_basic() -> Node3D:
 	var root := Node3D.new()
 	root.name = "Pelle"
 
@@ -217,7 +217,7 @@ func _make_shovel() -> Node3D:
 	return root
 
 
-func _make_bat() -> Node3D:
+func _make_bat_basic() -> Node3D:
 	var root := Node3D.new()
 	root.name = "Batte"
 
@@ -232,7 +232,7 @@ func _make_bat() -> Node3D:
 	return root
 
 
-func _make_pan() -> Node3D:
+func _make_pan_basic() -> Node3D:
 	var root := Node3D.new()
 	root.name = "Poele"
 
@@ -268,7 +268,7 @@ func _make_pan() -> Node3D:
 	return root
 
 
-func _make_broom() -> Node3D:
+func _make_broom_basic() -> Node3D:
 	var root := Node3D.new()
 	root.name = "Balai"
 
@@ -282,6 +282,42 @@ func _make_broom() -> Node3D:
 
 	root.add_child(_make_hit_area(Vector3(0, 0.53, 0), Vector3(0.36, 0.24, 0.18)))
 	return root
+
+
+func _make_model_weapon(file: String, node_name: String, hit_pos: Vector3, hit_size: Vector3, fallback: Node3D) -> Node3D:
+	var path := "res://assets/weapons/%s.glb" % file
+
+	if not ResourceLoader.exists(path):
+		return fallback
+
+	var scene := load(path) as PackedScene
+
+	if scene == null:
+		return fallback
+
+	fallback.free()
+
+	var root := Node3D.new()
+	root.name = node_name
+	root.add_child(scene.instantiate())
+	root.add_child(_make_hit_area(hit_pos, hit_size))
+	return root
+
+
+func _make_shovel() -> Node3D:
+	return _make_model_weapon("Pelle", "Pelle", Vector3(0, 0.64, 0), Vector3(0.31, 0.34, 0.16), _make_shovel_basic())
+
+
+func _make_bat() -> Node3D:
+	return _make_model_weapon("Batte", "Batte", Vector3(0, 0.24, 0), Vector3(0.18, 0.58, 0.18), _make_bat_basic())
+
+
+func _make_pan() -> Node3D:
+	return _make_model_weapon("Poele", "Poele", Vector3(0, 0.20, 0), Vector3(0.38, 0.38, 0.16), _make_pan_basic())
+
+
+func _make_broom() -> Node3D:
+	return _make_model_weapon("Balai", "Balai", Vector3(0, 0.58, 0), Vector3(0.36, 0.28, 0.18), _make_broom_basic())
 
 
 func _material(color: Color, metallic: float, roughness: float) -> StandardMaterial3D:
